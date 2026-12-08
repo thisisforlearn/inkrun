@@ -39,7 +39,7 @@ jobs:
       - name: cargo-ndk
         if: matrix.kind == 'android'
         run: |
-          yes | sdkmanager "ndk;26.1.10909125" > /dev/null
+          sdkmanager "ndk;26.1.10909125" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked
       - name: build
