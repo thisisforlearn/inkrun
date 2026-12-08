@@ -8,12 +8,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::util::{format_rfc2822, now, url_decode};
+use crate::util::{format_http_date, now, url_decode};
 
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 pub const MAX_FORM_BYTES: usize = 1024 * 1024;
 pub const MAX_UPLOAD_BYTES: usize = 9 * 1024 * 1024;
 const HEADER_DEADLINE: Duration = Duration::from_secs(10);
+const BODY_DEADLINE: Duration = Duration::from_secs(120);
 const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CONN_LIFETIME: Duration = Duration::from_secs(120);
 const MAX_REQUESTS_PER_CONN: usize = 100;
@@ -49,12 +50,13 @@ impl Request {
     }
 
     pub fn cookie(&self, name: &str) -> Option<String> {
-        let raw = self.header("cookie")?;
-        for pair in raw.split(';') {
-            let pair = pair.trim();
-            if let Some((k, v)) = pair.split_once('=') {
-                if k == name {
-                    return Some(v.to_string());
+        for (_, raw) in self.headers.iter().filter(|(k, _)| k == "cookie") {
+            for pair in raw.split(';') {
+                let pair = pair.trim();
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == name {
+                        return Some(v.to_string());
+                    }
                 }
             }
         }
@@ -272,7 +274,9 @@ pub fn error_page(status: u16) -> Response {
     let body = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{status} {title}</title></head><body><h1>{status} {title}</h1><p><a href=\"/\">Back to the front page</a></p></body></html>"
     );
-    Response::html(body)
+    let mut r = Response::html(body);
+    r.status = status;
+    r
 }
 
 fn security_headers(resp: &mut Response) {
@@ -401,8 +405,13 @@ where
             break;
         }
         if !path.starts_with("/static/") && !path.starts_with("/media/") {
+            let shown: String = path
+                .chars()
+                .map(|c| if c.is_control() { '?' } else { c })
+                .take(200)
+                .collect();
             eprintln!(
-                "{method} {path} {} {}ms",
+                "{method} {shown} {} {}ms",
                 resp.status,
                 started.elapsed().as_millis()
             );
@@ -414,11 +423,26 @@ where
 }
 
 fn request_keep_alive(req: &Request) -> bool {
-    let conn = req.header("connection").unwrap_or("");
+    let mut close = false;
+    let mut keep = false;
+    for (_, v) in req.headers.iter().filter(|(k, _)| k == "connection") {
+        for token in v.split(',') {
+            let token = token.trim();
+            if token.eq_ignore_ascii_case("close") {
+                close = true;
+            }
+            if token.eq_ignore_ascii_case("keep-alive") {
+                keep = true;
+            }
+        }
+    }
+    if close {
+        return false;
+    }
     if req.version == "HTTP/1.0" {
-        conn.eq_ignore_ascii_case("keep-alive")
+        keep
     } else {
-        !conn.eq_ignore_ascii_case("close")
+        true
     }
 }
 
@@ -451,7 +475,7 @@ fn write_response(
         out.extend_from_slice(b"\r\n");
     }
     if !has_date {
-        out.extend_from_slice(format!("Date: {}\r\n", format_rfc2822(now())).as_bytes());
+        out.extend_from_slice(format!("Date: {}\r\n", format_http_date(now())).as_bytes());
     }
     if !has_length {
         out.extend_from_slice(format!("Content-Length: {}\r\n", resp.body.len()).as_bytes());
@@ -550,11 +574,13 @@ fn read_request(
     let target = parts.next().ok_or(400u16)?;
     let version = parts.next().ok_or(400u16)?.to_string();
     if parts.next().is_some()
-        || !(method == "GET" || method == "HEAD" || method == "POST")
         || !(version == "HTTP/1.1" || version == "HTTP/1.0")
         || target.len() > 8192
     {
         return Err(400);
+    }
+    if !(method == "GET" || method == "HEAD" || method == "POST") {
+        return Err(405);
     }
     let (raw_path, raw_query) = match target.split_once('?') {
         Some((p, q)) => (p, q),
@@ -598,7 +624,16 @@ fn read_request(
         }
     }
     if headers.iter().any(|(k, _)| k == "transfer-encoding") {
-        return Err(411);
+        return Err(501);
+    }
+    let hosts = headers.iter().filter(|(k, _)| k == "host").count();
+    if hosts > 1 || (version == "HTTP/1.1" && hosts != 1) {
+        return Err(400);
+    }
+    if let Some((_, host)) = headers.iter().find(|(k, _)| k == "host") {
+        if host.is_empty() || host.len() > 255 {
+            return Err(400);
+        }
     }
     let mut content_length: Option<usize> = None;
     for (_, v) in headers.iter().filter(|(k, _)| k == "content-length") {
@@ -610,7 +645,8 @@ fn read_request(
     }
     let content_length = content_length.unwrap_or(0);
     // A media upload may be large; every other route gets a small bound.
-    let body_cap = if path == "/admin/media" {
+    let normalized = path.trim_end_matches('/');
+    let body_cap = if normalized == "/admin/media" {
         MAX_UPLOAD_BYTES
     } else {
         MAX_FORM_BYTES
@@ -628,8 +664,9 @@ fn read_request(
         let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
     }
 
+    let body_deadline = Instant::now() + BODY_DEADLINE;
     while buf.len() < content_length {
-        if Instant::now() > deadline {
+        if Instant::now() > body_deadline {
             return Err(408);
         }
         let mut chunk = [0u8; 8192];
@@ -675,44 +712,50 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn parse_multipart(body: &[u8], boundary: &str, form: &mut FormData) {
-    let delimiter = format!("--{boundary}");
-    let delim = delimiter.as_bytes();
-    let mut pos = 0;
+    // RFC 2046 caps the boundary at 70 characters; a longer one is not a
+    // boundary, and scanning for it over a large body is the whole cost.
+    if boundary.is_empty() || boundary.len() > 70 {
+        return;
+    }
+    let delim = format!("--{boundary}");
+    let next_delim = format!("\r\n--{boundary}");
+    let Some(first) = find_bytes(body, delim.as_bytes()) else {
+        return;
+    };
+    let mut cursor = first + delim.len();
     let mut parts = 0;
-    while let Some(rel) = find_bytes(&body[pos..], delim) {
-        let start = pos + rel + delim.len();
-        if body[start..].starts_with(b"--") {
+    while parts < 32 {
+        if body[cursor..].starts_with(b"--") {
             break;
         }
-        if parts >= 32 {
-            break;
+        if body[cursor..].starts_with(b"\r\n") {
+            cursor += 2;
         }
+        let Some(head_rel) = find_bytes(&body[cursor..], b"\r\n\r\n") else {
+            break;
+        };
+        let head = String::from_utf8_lossy(&body[cursor..cursor + head_rel]).to_string();
+        let data_start = cursor + head_rel + 4;
+        // A boundary inside a file is only a boundary when a CRLF precedes it.
+        let Some(next_rel) = find_bytes(&body[data_start..], next_delim.as_bytes()) else {
+            break;
+        };
+        let data = &body[data_start..data_start + next_rel];
         parts += 1;
-        // skip CRLF after the boundary
-        let mut start = start;
-        if body[start..].starts_with(b"\r\n") {
-            start += 2;
-        }
-        let Some(end_rel) = find_bytes(&body[start..], b"\r\n\r\n") else {
-            break;
-        };
-        let head = String::from_utf8_lossy(&body[start..start + end_rel]).to_string();
-        let data_start = start + end_rel + 4;
-        let Some(next_rel) = find_bytes(&body[data_start..], delim) else {
-            break;
-        };
-        let mut data_end = data_start + next_rel;
-        if data_end >= 2 && &body[data_end - 2..data_end] == b"\r\n" {
-            data_end -= 2;
-        }
-        let data = &body[data_start..data_end];
         let mut name = String::new();
         let mut filename = String::new();
         for line in head.split("\r\n") {
-            let lower = line.to_ascii_lowercase();
-            if lower.starts_with("content-disposition:") {
-                name = disposition_param(line, "name").unwrap_or_default();
-                filename = disposition_param(line, "filename").unwrap_or_default();
+            if line
+                .to_ascii_lowercase()
+                .starts_with("content-disposition:")
+            {
+                for (k, v) in disposition_params(line) {
+                    match k.as_str() {
+                        "name" => name = v,
+                        "filename" => filename = v,
+                        _ => {}
+                    }
+                }
             }
         }
         if !name.is_empty() {
@@ -727,15 +770,22 @@ fn parse_multipart(body: &[u8], boundary: &str, form: &mut FormData) {
                 });
             }
         }
-        pos = data_start + next_rel;
+        cursor = data_start + next_rel + 2 + delim.len();
     }
 }
 
-fn disposition_param(line: &str, key: &str) -> Option<String> {
-    let needle = format!("{key}=\"");
-    let start = line.find(&needle)? + needle.len();
-    let end = line[start..].find('"')? + start;
-    Some(line[start..end].to_string())
+fn disposition_params(line: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for part in line.split(';').skip(1) {
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
+        out.push((
+            k.trim().to_ascii_lowercase(),
+            v.trim().trim_matches('"').to_string(),
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -797,6 +847,34 @@ mod tests {
         assert_eq!(f.files.len(), 1);
         assert_eq!(f.files[0].filename, "a.txt");
         assert_eq!(f.files[0].data, b"file bytes");
+    }
+
+    #[test]
+    fn multipart_edges_do_not_panic() {
+        let head = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=X\r\nContent-Length: 10\r\n\r\n";
+        // an empty part: the data starts exactly on the closing boundary
+        let r = req(
+            head,
+            b"--X\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n--X--\r\n",
+        );
+        let _ = r.form();
+        // a boundary-looking run inside the data is data
+        let r = req(
+            head,
+            b"--X\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\r\nabc--Xdef\r\n--X--\r\n",
+        );
+        let f = r.form();
+        assert_eq!(f.files.len(), 1);
+        assert_eq!(f.files[0].data, b"abc--Xdef");
+        // unquoted disposition parameters are accepted
+        let r = req(
+            head,
+            b"--X\r\nContent-Disposition: form-data; name=plain\r\n\r\nvalue\r\n--X--\r\n",
+        );
+        assert_eq!(
+            r.form().fields.get("plain").map(String::as_str),
+            Some("value")
+        );
     }
 
     #[test]

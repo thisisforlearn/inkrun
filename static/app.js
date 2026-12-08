@@ -3,26 +3,63 @@
 (function () {
   "use strict";
 
-  // Forms that ask before doing something irreversible.
+  var live = function (text) {
+    var region = document.getElementById("live-status");
+    if (!region) {
+      region = document.createElement("p");
+      region.id = "live-status";
+      region.className = "visually-hidden";
+      region.setAttribute("role", "status");
+      document.body.appendChild(region);
+    }
+    region.textContent = text;
+  };
+
+  // Ask before doing something irreversible (on the form or on one button).
+  var confirmSubmit = function (target) {
+    var message = target.getAttribute("data-confirm") || "Are you sure?";
+    return window.confirm(message);
+  };
   document.querySelectorAll("form[data-confirm]").forEach(function (form) {
     form.addEventListener("submit", function (event) {
-      if (!window.confirm(form.getAttribute("data-confirm") || "Are you sure?")) {
-        event.preventDefault();
-      }
+      if (!confirmSubmit(form)) event.preventDefault();
+    });
+  });
+  document.querySelectorAll("button[data-confirm], input[data-confirm]").forEach(function (button) {
+    button.addEventListener("click", function (event) {
+      if (!confirmSubmit(button)) event.preventDefault();
     });
   });
 
-  // Copy a media path to the clipboard.
+  // Guard against a double submit; the button keeps its name and value.
+  document.querySelectorAll("form").forEach(function (form) {
+    var sending = false;
+    form.addEventListener("submit", function (event) {
+      if (sending) {
+        event.preventDefault();
+        return;
+      }
+      sending = true;
+      var button = form.querySelector('button[type="submit"], button:not([type])');
+      if (button) button.setAttribute("aria-busy", "true");
+      window.setTimeout(function () { sending = false; }, 8000);
+    });
+  });
+
+  // Copy a media path, and say so out loud.
   document.querySelectorAll("[data-copy]").forEach(function (button) {
     button.addEventListener("click", function () {
       var text = button.getAttribute("data-copy") || "";
       var done = function () {
         var old = button.textContent;
         button.textContent = "Copied";
+        live("Path copied: " + text);
         window.setTimeout(function () { button.textContent = old; }, 1500);
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, function () {});
+        navigator.clipboard.writeText(text).then(done, function () {
+          live("The path could not be copied");
+        });
       }
     });
   });
@@ -63,9 +100,11 @@
     lastBody = value;
     if (controller) controller.abort();
     controller = new AbortController();
+    preview.setAttribute("aria-busy", "true");
     var data = new URLSearchParams();
     data.set("_csrf", csrfField.value);
     data.set("body", value);
+    data.set("title", title ? title.value : "");
     fetch("/admin/preview", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Requested-With": "fetch" },
@@ -77,7 +116,10 @@
       return response.text();
     }).then(function (html) {
       preview.innerHTML = html;
-    }).catch(function () { /* an aborted or failed preview leaves the last one */ });
+      preview.setAttribute("aria-busy", "false");
+    }).catch(function () {
+      preview.setAttribute("aria-busy", "false");
+    });
   }
 
   body.addEventListener("input", function () {

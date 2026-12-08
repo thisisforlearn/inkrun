@@ -98,7 +98,7 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
         return s.to_string();
     }
     let mut out = String::new();
-    for c in s.chars().take(max) {
+    for c in s.chars().take(max.saturating_sub(1)) {
         out.push(c);
     }
     if let Some(i) = out.rfind(' ') {
@@ -107,6 +107,43 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
         }
     }
     out.push('…');
+    out
+}
+
+/// Drop inline Markdown marks so a line can be printed as plain text.
+pub fn strip_inline(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '*' | '_' | '`' => rest = &rest[1..],
+            '!' if rest.starts_with("![") => {
+                if let Some(close) = rest.find("](") {
+                    if let Some(end) = rest[close + 2..].find(')') {
+                        rest = &rest[close + 2 + end + 1..];
+                        continue;
+                    }
+                }
+                out.push('!');
+                rest = &rest[1..];
+            }
+            '[' => {
+                if let Some(close) = rest.find("](") {
+                    if let Some(end) = rest[close + 2..].find(')') {
+                        out.push_str(&rest[1..close]);
+                        rest = &rest[close + 2 + end + 1..];
+                        continue;
+                    }
+                }
+                out.push('[');
+                rest = &rest[1..];
+            }
+            _ => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
     out
 }
 
@@ -125,7 +162,7 @@ pub fn plain_excerpt(body: &str, max: usize) -> String {
         text.push_str(&l);
         text.push(' ');
     }
-    truncate_chars(text.trim(), max)
+    truncate_chars(strip_inline(text.trim()).trim(), max)
 }
 
 pub fn bytes_human(n: u64) -> String {
@@ -210,6 +247,12 @@ pub fn year_of(ts: i64) -> i64 {
     date_parts(ts).0
 }
 
+/// IMF-fixdate for the HTTP `Date` header: RFC 2822 with a GMT zone.
+pub fn format_http_date(ts: i64) -> String {
+    let s = format_rfc2822(ts);
+    format!("{} GMT", s[..s.len().saturating_sub(5)].trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,7 +302,11 @@ mod tests {
     fn excerpt_strips_markdown() {
         assert_eq!(
             plain_excerpt("# Head\n\nHello **world**.", 40),
-            "Hello **world**."
+            "Hello world."
+        );
+        assert_eq!(
+            plain_excerpt("[a link](/x) and ![alt](/y.png)", 80),
+            "a link and"
         );
         assert_eq!(truncate_chars("one two three", 8), "one two…");
     }

@@ -7,7 +7,28 @@
 
 use crate::util::html_escape;
 
+#[cfg(test)]
 pub fn render(src: &str) -> String {
+    render_levels(src, 0)
+}
+
+/// Render a post body inside an article page, where the page already owns the
+/// one h1: body headings step down one level, and a leading h1 that repeats the
+/// post's title is dropped rather than printed twice.
+pub fn render_article(src: &str, title: &str) -> String {
+    let mut lines: Vec<&str> = src.lines().collect();
+    if let Some(pos) = lines.iter().position(|l| !l.trim().is_empty()) {
+        let line = lines[pos].trim();
+        if let Some(rest) = line.strip_prefix("# ") {
+            if rest.trim().eq_ignore_ascii_case(title.trim()) {
+                lines.remove(pos);
+            }
+        }
+    }
+    render_levels(&lines.join("\n"), 1)
+}
+
+fn render_levels(src: &str, offset: usize) -> String {
     let src = src.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = src.split('\n').collect();
     let mut out = String::with_capacity(src.len() + src.len() / 3);
@@ -50,6 +71,7 @@ pub fn render(src: &str) -> String {
 
         // heading
         if let Some((level, rest)) = heading(trimmed) {
+            let level = (level + offset).min(6);
             out.push_str(&format!("<h{level}>{}</h{level}>\n", inline(rest, 0)));
             i += 1;
             continue;
@@ -219,7 +241,7 @@ fn inline(s: &str, depth: usize) -> String {
             }
             '!' if rest.starts_with("![") => {
                 if let Some((label, url, consumed)) = parse_link(rest) {
-                    let alt = html_escape(&strip_tags(&inline(label, depth + 1)));
+                    let alt = html_escape(&crate::util::strip_inline(label));
                     if let Some(src) = safe_media_url(url) {
                         out.push_str(&format!(
                             "<img src=\"{}\" alt=\"{alt}\" loading=\"lazy\" decoding=\"async\">",
@@ -288,7 +310,11 @@ fn parse_link(s: &str) -> Option<(&str, &str, usize)> {
 
 fn safe_url(url: &str) -> Option<&str> {
     let url = url.trim();
-    if url.is_empty() || url.starts_with("//") {
+    if url.is_empty()
+        || url.starts_with("//")
+        || url.contains('\\')
+        || url.chars().any(|c| c.is_control())
+    {
         return None;
     }
     let lower = url.to_ascii_lowercase();
@@ -310,20 +336,6 @@ fn safe_media_url(url: &str) -> Option<&str> {
     } else {
         None
     }
-}
-
-fn strip_tags(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for c in s.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -401,6 +413,15 @@ mod tests {
         let out = render("[x](https://e.com/?a=\"b)");
         assert!(out.contains("&quot;"), "{out}");
         assert!(!out.contains("a=\"b"), "{out}");
+    }
+
+    #[test]
+    fn article_demotes_and_drops_a_repeated_title() {
+        let out = render_article("# Same title\n\n# A section\n\nText.", "Same Title");
+        assert!(!out.contains("<h1>"), "{out}");
+        assert!(out.contains("<h2>A section</h2>"), "{out}");
+        let kept = render_article("# Another\n\nText.", "Same Title");
+        assert!(kept.contains("<h2>Another</h2>"), "{kept}");
     }
 
     #[test]

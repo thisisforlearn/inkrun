@@ -132,18 +132,19 @@ impl App {
             (false, "POST", ["login"]) => self.login(req, &page),
             (true, _, ["register"]) => self.register_page(req, &page, "", ""),
             (false, "POST", ["register"]) => self.register(req, &page),
-            (false, "POST", ["logout"]) => self.logout(req),
+            (false, "POST", ["logout"]) => self.logout(req, &page),
             (true, _, ["account"]) => self.account_page(req, &page, "", ""),
             (false, "POST", ["account", "password"]) => self.change_password(req, &page),
             (true, _, ["admin"]) => self.admin_home(req, &page),
             (true, _, ["admin", "login"]) => self.admin_login_page(req, &page, ""),
             (false, "POST", ["admin", "login"]) => self.admin_login(req, &page),
-            (false, "POST", ["admin", "logout"]) => self.logout(req),
+            (false, "POST", ["admin", "logout"]) => self.logout(req, &page),
             (true, _, ["admin", "posts"]) => self.admin_posts(req, &page),
             (true, _, ["admin", "posts", "new"]) => self.admin_editor(req, &page, None),
-            (true, _, ["admin", "posts", id, "edit"]) => {
-                self.admin_editor(req, &page, parse_id(id))
-            }
+            (true, _, ["admin", "posts", id, "edit"]) => match parse_id(id) {
+                Some(id) => self.admin_editor(req, &page, Some(id)),
+                None => self.admin_not_found(&page),
+            },
             (false, "POST", ["admin", "posts", "save"]) => self.admin_save(req, &page),
             (false, "POST", ["admin", "posts", id, "delete"]) => {
                 self.admin_delete_post(req, &page, parse_id(id))
@@ -447,7 +448,10 @@ impl App {
         }
     }
 
-    fn logout(&self, req: &Request) -> Response {
+    fn logout(&self, req: &Request, page: &Page<'_>) -> Response {
+        if !csrf_ok(page, &req.form()) {
+            return Response::text(403, "Forbidden");
+        }
         if let Some(sid) = req.cookie("inkrun_session") {
             let _ = self.db.delete_session(&sid);
         }
@@ -487,10 +491,27 @@ impl App {
                 "error",
             );
         }
-        let _ = self.db.set_password(session.user.id, &hash_password(new));
-        let _ = self
+        let hash = hash_password(new);
+        if self.db.set_password(session.user.id, &hash).is_err() {
+            return self.account_page(
+                req,
+                page,
+                "The password could not be saved. Try again.",
+                "error",
+            );
+        }
+        if self
             .db
-            .delete_user_sessions(session.user.id, req.cookie("inkrun_session").as_deref());
+            .delete_user_sessions(session.user.id, req.cookie("inkrun_session").as_deref())
+            .is_err()
+        {
+            return self.account_page(
+                req,
+                page,
+                "The password changed, but the other sessions could not be ended.",
+                "error",
+            );
+        }
         self.account_page(
             req,
             page,
@@ -687,12 +708,24 @@ impl App {
         } else {
             "draft"
         };
-        let tags: Vec<String> = get("tags")
+        let mut tags: Vec<String> = get("tags")
             .split(',')
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
             .take(8)
             .collect();
+        // The section is a heading readers can click: keep it a real tag.
+        let section_is_tag = !section.is_empty()
+            && section.chars().count() <= 40
+            && !section
+                .chars()
+                .any(|c| c.is_control() || c == '/' || c == '\\');
+        if section_is_tag
+            && tags.len() < 8
+            && !tags.iter().any(|t| t.eq_ignore_ascii_case(&section))
+        {
+            tags.push(section.clone());
+        }
         let id = parse_id(&get("id"));
         let fields = PostFields {
             title: &title,
@@ -707,10 +740,13 @@ impl App {
             None => self.db.create_post(&fields),
         };
         match result {
-            Ok(id) => {
-                let _ = self.db.set_tags(id, &tags);
-                Response::redirect("/admin/posts?saved=1")
-            }
+            Ok(id) => match self.db.set_tags(id, &tags) {
+                Ok(()) => Response::redirect("/admin/posts?saved=1"),
+                Err(_) => Response::text(
+                    500,
+                    "The story was saved but its tags were not. Edit it and save again.",
+                ),
+            },
             Err(_) => Response::text(500, "The story could not be saved."),
         }
     }
@@ -724,7 +760,9 @@ impl App {
             return Response::text(403, "Forbidden");
         }
         if let Some(id) = id {
-            let _ = self.db.delete_post(id);
+            if self.db.delete_post(id).is_err() {
+                return Response::text(500, "The story could not be deleted.");
+            }
         }
         Response::redirect("/admin/posts")
     }
@@ -738,10 +776,11 @@ impl App {
             return Response::text(403, "Forbidden");
         }
         let body = form.fields.get("body").cloned().unwrap_or_default();
+        let title = form.fields.get("title").cloned().unwrap_or_default();
         Response::from_bytes(
             200,
             "text/html; charset=utf-8",
-            md::render(&body).into_bytes(),
+            md::render_article(&body, &title).into_bytes(),
         )
     }
 
@@ -924,13 +963,11 @@ impl App {
         };
         let etag = format!("\"media-{}\"", m.filename);
         let cache = "public, max-age=31536000, immutable";
-        if req.header("if-none-match").is_some_and(|v| {
-            v.split(',')
-                .any(|t| t.trim() == etag || t.trim() == "*")
-        }) {
-            return Response::empty(304)
-                .with_header("ETag", &etag)
-                .cache(cache);
+        if req
+            .header("if-none-match")
+            .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"))
+        {
+            return Response::empty(304).with_header("ETag", &etag).cache(cache);
         }
         match std::fs::File::open(self.media_dir.join(&m.filename)) {
             Ok(file) => {
@@ -944,28 +981,32 @@ impl App {
     }
 
     fn rss(&self, req: &Request) -> Response {
-        let base = req.base_url();
+        let base = self
+            .config
+            .base_url
+            .clone()
+            .unwrap_or_else(|| req.base_url());
         let posts = self.db.list_published_full(30, 0).unwrap_or_default();
         let mut items = String::new();
         for p in &posts {
             items.push_str(&format!(
                 "<item><title>{}</title><link>{}/post/{}</link><guid isPermaLink=\"true\">{}/post/{}</guid><pubDate>{}</pubDate><description>{}</description></item>",
-                esc(&p.title),
-                esc(&base),
+                xml_escape(&p.title),
+                xml_escape(&base),
                 url_encode(&p.slug),
-                esc(&base),
+                xml_escape(&base),
                 url_encode(&p.slug),
                 format_rfc2822(p.public_date()),
-                esc(&plain_excerpt(&p.body, 300)),
+                xml_escape(&plain_excerpt(&p.body, 300)),
             ));
         }
         let xml = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\"><channel><title>{}</title><link>{}/</link><description>{}</description><language>en</language><lastBuildDate>{}</lastBuildDate><atom:link href=\"{}/rss.xml\" rel=\"self\" type=\"application/rss+xml\"/>{}</channel></rss>",
-            esc(self.site_name()),
-            esc(&base),
-            esc(&self.config.tagline),
+            xml_escape(self.site_name()),
+            xml_escape(&base),
+            xml_escape(&self.config.tagline),
             format_rfc2822(now()),
-            esc(&base),
+            xml_escape(&base),
             items
         );
         Response::from_bytes(200, "application/rss+xml; charset=utf-8", xml.into_bytes())
@@ -975,6 +1016,17 @@ impl App {
 
 fn html_response(html: String) -> Response {
     Response::html(html).cache("no-store")
+}
+
+/// Escape for XML and drop the code points XML 1.0 cannot carry at all.
+fn xml_escape(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .filter(|c| {
+            matches!(c, '\t' | '\n' | '\r') || (*c >= ' ' && *c != '\u{FFFE}' && *c != '\u{FFFF}')
+        })
+        .collect();
+    esc(&cleaned)
 }
 
 fn parse_id(s: &str) -> Option<i64> {

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in | inkrun</title>
+<meta name="description" content="Sign in to inkrun.">
+<link rel="canonical" href="http://127.0.0.1:8080/login">
+<link rel="preload" href="/static/fonts/zilla-slab-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/spectral-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/spectral-400-italic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="alternate" type="application/rss+xml" title="inkrun" href="/rss.xml">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="slab">
+    <div class="container slab__inner">
+      <span class="slab__date">Tuesday, 8 December 2026</span>
+      <span class="slab__sep" aria-hidden="true"></span>
+      <span class="slab__who">Edited by Vaibhav</span>
+      <span class="slab__links">
+        <a href="/rss.xml">RSS</a>
+        <a href="/admin">Admin</a>
+      </span>
+    </div>
+  </div>
+  <div class="container nameplate">
+    <a class="wordmark" href="/" aria-label="inkrun, front page">inkrun</a>
+    <p class="tagline">A one-person paper, set from a phone.</p>
+  </div>
+  <nav class="container sections" aria-label="Primary">
+    <a class=""  href="/">Latest</a>
+    <a class=""  href="/archive">Archive</a>
+    <a class=""  href="/tags">Sections</a>
+    <a class=""  href="/search">Search</a>
+    <a class=""  href="/about">About</a>
+  </nav>
+</header>
+<main id="main">
+<section class="auth">
+  <div class="container">
+    <header class="page-head"><h1>Sign in</h1><p class="lead">A name and a password are all it takes.</p></header>
+    <p class="notice notice--error" role="alert">That name and password do not match.</p>
+    <form class="form" method="post" action="/login">
+      <input type="hidden" name="next" value="/">
+      <div class="field"><label for="login-name">Name</label><input class="input" id="login-name" name="name" required autocomplete="username" maxlength="60"></div>
+      <div class="field"><label for="login-pass">Password</label><input class="input" id="login-pass" name="password" type="password" required autocomplete="current-password"></div>
+      <div class="form__actions"><button class="btn btn--primary" type="submit">Sign in</button><a class="link" href="/register">Make an account</a></div>
+    </form>
+  </div>
+</section>
+</main>
+<footer class="colophon">
+  <div class="container colophon__inner">
+    <div class="colophon__top">
+      <a class="wordmark wordmark--small" href="/">inkrun</a>
+      <p class="colophon__line">A one-person paper, set from a phone. Written and edited by Vaibhav, and printed from a small Rust binary.</p>
+    </div>
+    <nav class="colophon__links" aria-label="Site">
+      <a href="https://github.com/thisisforlearn" rel="me">GitHub</a>
+      <a href="https://huggingface.co/neko-i-am-a-cat" rel="me">Hugging Face</a>
+      <a href="https://gitlab.com/neko-meow" rel="me">GitLab</a>
+      <a href="mailto:nekomeowpurr@proton.me">nekomeowpurr@proton.me</a>
+      <a href="mailto:nekosite@proton.me">nekosite@proton.me</a>
+      <a href="/rss.xml">RSS</a>
+      <a href="/archive">Archive</a>
+      <a href="/about">About</a>
+    </nav>
+    <p class="colophon__legal">© 2026 Vaibhav. Published under the GNU General Public License, version 3 or later. Set in Zilla Slab and Spectral; built in Rust with SQLite.</p>
+  </div>
+</footer>
+</body>
+</html>

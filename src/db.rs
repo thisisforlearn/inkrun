@@ -44,6 +44,9 @@ impl Db {
             cv: Condvar::new(),
         };
         let mut conn = db.connect()?;
+        // WAL is a property of the database file: set it once, on the first
+        // connection, never on every pooled connection (it takes a lock).
+        conn.pragma_update(None, "journal_mode", "WAL")?;
         init_schema(&mut conn)?;
         db.checkin(conn);
         Ok(db)
@@ -54,8 +57,7 @@ impl Db {
         conn.busy_timeout(Duration::from_secs(5))?;
         // Tuned for a small phone: WAL, few fsyncs, a modest page cache.
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA synchronous=NORMAL;
+            "PRAGMA synchronous=NORMAL;
              PRAGMA foreign_keys=ON;
              PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-2000;
@@ -105,10 +107,6 @@ impl Db {
 
     // ---- users and sessions -------------------------------------------------
 
-    pub fn user_count(&self) -> rusqlite::Result<i64> {
-        self.with(|c| c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)))
-    }
-
     pub fn create_user(
         &self,
         name: &str,
@@ -127,8 +125,16 @@ impl Db {
             c.execute(
                 "INSERT INTO users (name, password_hash, role, created_at) VALUES (?1, ?2, ?3, ?4)",
                 params![name, password_hash, role, now()],
-            )?;
-            Ok(Some(c.last_insert_rowid()))
+            )
+            .map(|_| Some(c.last_insert_rowid()))
+            .or_else(|e| match &e {
+                rusqlite::Error::SqliteFailure(code, _)
+                    if code.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    Ok(None)
+                }
+                _ => Err(e),
+            })
         })
     }
 
@@ -262,13 +268,25 @@ impl Db {
             let tx = c.transaction()?;
             let slug = unique_slug(&tx, p.slug, Some(id))?;
             let t = now();
-            let already: Option<Option<i64>> = tx
-                .query_row("SELECT published_at FROM posts WHERE id = ?1", params![id], |r| r.get(0))
-                .optional()?;
-            let published = match already {
-                Some(Some(p)) => Some(p),
-                _ if p.status == "published" => Some(t),
-                _ => None,
+            let (already_status, already_published): (Option<String>, Option<i64>) = tx
+                .query_row(
+                    "SELECT status, published_at FROM posts WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .map(|(s, d)| (Some(s), d))
+                .unwrap_or((None, None));
+            // A story that goes back to draft loses its date; published again,
+            // it gets today's, not the date of its first run.
+            let published = if p.status == "published" {
+                if already_status.as_deref() == Some("published") {
+                    already_published.or(Some(t))
+                } else {
+                    Some(t)
+                }
+            } else {
+                None
             };
             let changed = tx.execute(
                 "UPDATE posts SET title=?1, slug=?2, dek=?3, body=?4, section=?5, status=?6, updated_at=?7, published_at=?8 WHERE id=?9",
@@ -396,7 +414,12 @@ impl Db {
             tx.execute("DELETE FROM post_tags WHERE post_id = ?1", params![post_id])?;
             for tag in tags.iter().take(8) {
                 let tag = tag.trim();
-                if tag.is_empty() || tag.chars().count() > 40 {
+                if tag.is_empty()
+                    || tag.chars().count() > 40
+                    || tag == "."
+                    || tag == ".."
+                    || tag.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+                {
                     continue;
                 }
                 tx.execute(
@@ -460,11 +483,12 @@ impl Db {
 
     pub fn comments_for_post(&self, post_id: i64) -> rusqlite::Result<Vec<Comment>> {
         self.with(|c| {
-            let mut stmt = c.prepare(
-                "SELECT id, author, body, created_at FROM comments WHERE post_id = ?1 ORDER BY created_at ASC, id ASC LIMIT 200",
+            let mut stmt = c.prepare_cached(
+                "SELECT id, author, body, created_at FROM comments WHERE post_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 200",
             )?;
-            let rows = stmt.query_map(params![post_id], map_comment)?;
-            rows.collect()
+            let mut rows: Vec<Comment> = stmt.query_map(params![post_id], map_comment)?.collect::<Result<_, _>>()?;
+            rows.reverse();
+            Ok(rows)
         })
     }
 

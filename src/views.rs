@@ -35,6 +35,19 @@ impl<'a> Page<'a> {
         }
     }
 
+    fn current(&self, href: &str) -> &'static str {
+        if self.active(href) == "is-active" {
+            "aria-current=\"page\""
+        } else {
+            ""
+        }
+    }
+
+    fn canonical(&self) -> String {
+        let encoded: Vec<String> = self.path.split('/').map(url_encode).collect();
+        format!("{}{}", self.base_url, encoded.join("/"))
+    }
+
     pub fn layout(&self, title: &str, description: &str, body: &str) -> String {
         format!(
             r##"<!doctype html>
@@ -47,13 +60,14 @@ impl<'a> Page<'a> {
 <link rel="canonical" href="{canonical}">
 <link rel="preload" href="/static/fonts/zilla-slab-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/spectral-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/spectral-400-italic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="alternate" type="application/rss+xml" title="{site}" href="/rss.xml">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-<a class="skip" href="#main">Skip to the story</a>
+<a class="skip" href="#main">Skip to content</a>
 <header class="masthead">
   <div class="slab">
     <div class="container slab__inner">
@@ -70,13 +84,12 @@ impl<'a> Page<'a> {
     <a class="wordmark" href="/" aria-label="{site}, front page">{site}</a>
     <p class="tagline">{tagline}</p>
   </div>
-  <nav class="container sections" aria-label="Sections">
-    <a class="{a_latest}" href="/">Latest</a>
-    <a class="{a_archive}" href="/archive">Archive</a>
-    <a class="{a_tags}" href="/tags">Sections</a>
-    <a class="{a_search}" href="/search">Search</a>
-    <a class="{a_about}" href="/about">About</a>
-    <a class="sections__rss" href="/rss.xml">Feed</a>
+  <nav class="container sections" aria-label="Primary">
+    <a class="{a_latest}" {c_latest} href="/">Latest</a>
+    <a class="{a_archive}" {c_archive} href="/archive">Archive</a>
+    <a class="{a_tags}" {c_tags} href="/tags">Sections</a>
+    <a class="{a_search}" {c_search} href="/search">Search</a>
+    <a class="{a_about}" {c_about} href="/about">About</a>
   </nav>
 </header>
 <main id="main">
@@ -88,7 +101,7 @@ impl<'a> Page<'a> {
       <a class="wordmark wordmark--small" href="/">{site}</a>
       <p class="colophon__line">{tagline} Written and edited by Vaibhav, and printed from a small Rust binary.</p>
     </div>
-    <nav class="colophon__links" aria-label="Elsewhere">
+    <nav class="colophon__links" aria-label="Site">
       <a href="https://github.com/thisisforlearn" rel="me">GitHub</a>
       <a href="https://huggingface.co/neko-i-am-a-cat" rel="me">Hugging Face</a>
       <a href="https://gitlab.com/neko-meow" rel="me">GitLab</a>
@@ -106,15 +119,20 @@ impl<'a> Page<'a> {
             title = esc(title),
             site = esc(self.site),
             desc = esc(description),
-            canonical = esc(&format!("{}{}", self.base_url, self.path)),
+            canonical = esc(&self.canonical()),
             date = esc(&format_date_long(now())),
             admin = if self.is_admin() { "Desk" } else { "Admin" },
             tagline = esc(self.tagline),
             a_latest = self.active("/"),
+            c_latest = self.current("/"),
             a_archive = self.active("/archive"),
+            c_archive = self.current("/archive"),
             a_tags = self.active("/tags"),
+            c_tags = self.current("/tags"),
             a_search = self.active("/search"),
+            c_search = self.current("/search"),
             a_about = self.active("/about"),
+            c_about = self.current("/about"),
             body = body,
             year = self.year(),
         )
@@ -176,8 +194,9 @@ fn notice(message: &str, kind: &str) -> String {
     if message.is_empty() {
         return String::new();
     }
+    let role = if kind == "error" { "alert" } else { "status" };
     format!(
-        r#"<p class="notice notice--{kind}" role="status">{}</p>"#,
+        r#"<p class="notice notice--{kind}" role="{role}">{}</p>"#,
         esc(message)
     )
 }
@@ -227,11 +246,9 @@ pub fn front_page(
                     r#"<section class="front-opening">
   <div class="container">
     <p class="front-opening__statement">{statement}</p>
-    <p class="front-opening__more"><a class="link" href="{href}">Continued in the full story</a></p>
   </div>
 </section>"#,
                     statement = esc(&statement),
-                    href = post_href(lead),
                 ));
             }
         }
@@ -328,7 +345,7 @@ pub fn article_page(
     notice_msg: &str,
     notice_kind: &str,
 ) -> String {
-    let body_html = md::render(&post.body);
+    let body_html = md::render_article(&post.body, &post.title);
     let notes = if comments.is_empty() {
         r#"<p class="muted notes__empty">No notes yet. The margin is open.</p>"#.to_string()
     } else {
@@ -409,6 +426,16 @@ pub fn article_page(
 </article>"#,
         section = if post.section.is_empty() {
             String::new()
+        } else if post.section.chars().count() > 40
+            || post
+                .section
+                .chars()
+                .any(|c| c.is_control() || c == '/' || c == '\\')
+        {
+            format!(
+                r#"<span>{}</span><span class="article__sep" aria-hidden="true"></span>"#,
+                esc(&post.section)
+            )
         } else {
             format!(
                 r#"<a href="/tags/{}">{}</a><span class="article__sep" aria-hidden="true"></span>"#,
@@ -509,6 +536,7 @@ pub fn tag_page(page: &Page<'_>, tag: &str, posts: &[Post]) -> String {
         r#"<section class="page-block">
   <div class="container">
     <header class="page-head"><h1>{tag}</h1><p class="lead">Everything filed under this section.</p></header>
+    <h2 class="visually-hidden">Stories</h2>
     <div class="rows">{rows}</div>
   </div>
 </section>"#,
@@ -529,7 +557,7 @@ pub fn search_page(page: &Page<'_>, q: &str, posts: &[Post]) -> String {
         )
     } else {
         format!(
-            r#"<p class="muted num">{count} found.</p><div class="rows">{rows}</div>"#,
+            r#"<p class="muted num">{count} found.</p><h2 class="visually-hidden">Results</h2><div class="rows">{rows}</div>"#,
             count = posts.len()
         )
     };
@@ -538,7 +566,7 @@ pub fn search_page(page: &Page<'_>, q: &str, posts: &[Post]) -> String {
   <div class="container">
     <header class="page-head"><h1>Search</h1><p class="lead">Look through the paper's own words.</p></header>
     <form class="search-form" method="get" action="/search">
-      <label class="field field--search"><span class="label">Search the paper</span><input class="input" type="search" name="q" value="{q}" autocomplete="off" autofocus></label>
+      <label class="field field--search"><span class="label">Search the paper</span><input class="input" type="search" name="q" value="{q}" autocomplete="off"></label>
       <button class="btn btn--primary" type="submit">Search</button>
     </form>
     <div class="search-results">{results}</div>
@@ -677,7 +705,11 @@ pub fn account_page(page: &Page<'_>, user: &User, notice_msg: &str, notice_kind:
         csrf = esc(page.csrf.unwrap_or("")),
         notice = notice(notice_msg, notice_kind),
     );
-    page.layout("Your account", "Your inkrun account.", &body)
+    if user.role == "admin" {
+        page.admin_layout("Account", "/account", &body, "")
+    } else {
+        page.layout("Your account", "Your inkrun account.", &body)
+    }
 }
 
 // ---- desk (admin) -----------------------------------------------------------
@@ -709,6 +741,11 @@ pub fn admin_dashboard(
     notice_msg: &str,
 ) -> String {
     let rows: String = latest.iter().take(6).map(admin_post_row).collect();
+    let empty = if latest.is_empty() {
+        r#"<p class="muted">No stories yet. The first one starts with the button above.</p>"#
+    } else {
+        ""
+    };
     let body = format!(
         r#"<div class="admin-head"><h1>The desk</h1><a class="btn btn--primary" href="/admin/posts/new">New story</a></div>
 <div class="stats">
@@ -719,12 +756,14 @@ pub fn admin_dashboard(
 </div>
 <section class="admin-block">
   <div class="admin-block__head"><h2>Recently set</h2><a class="link" href="/admin/posts">All posts</a></div>
-  <table class="table"><thead><tr><th>Story</th><th>State</th><th>Notes</th><th>Updated</th><th></th></tr></thead><tbody>{rows}</tbody></table>
+  {empty}
+  <div class="table-wrap"><table class="table"><thead><tr><th scope="col">Story</th><th scope="col">State</th><th scope="col">Notes</th><th scope="col">Updated</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>{rows}</tbody></table></div>
 </section>"#,
         posts = posts,
         drafts = drafts,
         comments = comments,
         media = media,
+        empty = empty,
     );
     page.admin_layout("Desk", "/admin", &body, &notice(notice_msg, "ok"))
 }
@@ -739,7 +778,7 @@ pub fn admin_posts_page(page: &Page<'_>, posts: &[Post], notice_msg: &str) -> St
     let body = format!(
         r#"<div class="admin-head"><h1>Posts</h1><a class="btn btn--primary" href="/admin/posts/new">New story</a></div>
 {empty}
-<table class="table"><thead><tr><th>Story</th><th>State</th><th>Notes</th><th>Updated</th><th></th></tr></thead><tbody>{rows}</tbody></table>"#,
+<div class="table-wrap"><table class="table"><thead><tr><th scope="col">Story</th><th scope="col">State</th><th scope="col">Notes</th><th scope="col">Updated</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>{rows}</tbody></table></div>"#,
         empty = empty,
     );
     page.admin_layout("Posts", "/admin/posts", &body, &notice(notice_msg, "ok"))
@@ -799,18 +838,21 @@ pub fn admin_editor_page(
             "draft".into(),
         ),
     };
-    let heading = if post.is_some() {
+    let heading = if post.is_some_and(|p| p.id > 0) {
         "Edit story"
     } else {
         "New story"
     };
-    let delete = match post {
-        Some(p) if p.id > 0 => format!(
-            r#"<form method="post" action="/admin/posts/{id}/delete" data-confirm="Delete this story and every note under it?"><input type="hidden" name="_csrf" value="{csrf}"><button class="btn btn--danger" type="submit">Delete</button></form>"#,
-            id = p.id,
-            csrf = esc(page.csrf.unwrap_or("")),
+    let (delete, delete_form) = match post {
+        Some(p) if p.id > 0 => (
+            r#"<button class="btn btn--danger" type="submit" form="delete-post" data-confirm="Delete this story and every note under it?">Delete</button>"#.to_string(),
+            format!(
+                r#"<form id="delete-post" method="post" action="/admin/posts/{id}/delete"><input type="hidden" name="_csrf" value="{csrf}"></form>"#,
+                id = p.id,
+                csrf = esc(page.csrf.unwrap_or("")),
+            ),
         ),
-        _ => String::new(),
+        _ => (String::new(), String::new()),
     };
     let view = match post {
         Some(p) if p.id > 0 && p.status == "published" => format!(
@@ -849,10 +891,11 @@ pub fn admin_editor_page(
     </div>
     <aside class="editor__preview">
       <p class="editor__preview-label">Preview</p>
-      <div class="preview prose" data-preview><p class="muted">The preview appears here as you write.</p></div>
+      <div class="preview prose" data-preview aria-live="polite" aria-busy="false"><p class="muted">The preview appears here as you write.</p></div>
     </aside>
   </div>
-</form>"#,
+</form>
+{delete_form}"#,
         heading = heading,
         csrf = esc(page.csrf.unwrap_or("")),
         id = id,
@@ -864,6 +907,7 @@ pub fn admin_editor_page(
         tags = esc(tags),
         publish_label = publish_label,
         delete = delete,
+        delete_form = delete_form,
         view = view,
         error = notice(error, "error"),
     );
@@ -876,7 +920,7 @@ pub fn admin_media_page(page: &Page<'_>, media: &[Media], notice_msg: &str, erro
         .map(|m| {
             format!(
                 r#"<figure class="media-card">
-  <img src="/media/{file}" alt="{alt}" loading="lazy" width="320" height="213">
+  <img src="/media/{file}" alt="" loading="lazy" width="320" height="213">
   <figcaption>
     <span class="media-card__name">{orig}</span>
     <span class="muted num">{size}</span>
@@ -890,7 +934,6 @@ pub fn admin_media_page(page: &Page<'_>, media: &[Media], notice_msg: &str, erro
   </figcaption>
 </figure>"#,
                 file = esc(&m.filename),
-                alt = esc(&m.original_name),
                 orig = esc(&m.original_name),
                 size = crate::util::bytes_human(m.bytes as u64),
                 date = esc(&format_date(m.created_at)),
@@ -952,7 +995,7 @@ pub fn admin_comments_page(
     let body = format!(
         r#"<div class="admin-head"><h1>Comments</h1></div>
 {empty}
-<table class="table"><thead><tr><th>Note</th><th>Story</th><th>Written</th><th></th></tr></thead><tbody>{rows}</tbody></table>"#
+<div class="table-wrap"><table class="table"><thead><tr><th scope="col">Note</th><th scope="col">Story</th><th scope="col">Written</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>{rows}</tbody></table></div>"#
     );
     page.admin_layout(
         "Comments",
@@ -986,7 +1029,7 @@ fn post_row(p: &Post) -> String {
     <p class="row__meta">{section}<time datetime="{iso}">{date}</time></p>
   </div>
   <p class="row__dek">{dek}</p>
-  <p class="row__notes num">{notes} notes</p>
+  <p class="row__notes num">{notes} {note_word}</p>
 </article>"#,
         section = if p.section.is_empty() {
             String::new()
@@ -999,6 +1042,7 @@ fn post_row(p: &Post) -> String {
         iso = iso_date(p.public_date()),
         date = esc(&format_date(p.public_date())),
         notes = p.comments,
+        note_word = if p.comments == 1 { "note" } else { "notes" },
     )
 }
 
