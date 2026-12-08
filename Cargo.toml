@@ -1,0 +1,26 @@
+[package]
+name = "inkrun"
+version = "0.1.0"
+edition = "2024"
+description = "A fast, self-hosted newspaper blog that runs on Termux and everywhere else"
+license = "GPL-3.0-or-later"
+authors = ["Vaibhav <nekomeowpurr@proton.me>"]
+repository = "https://github.com/thisisforlearn/inkrun"
+readme = "README.md"
+keywords = ["blog", "web", "termux", "sqlite"]
+categories = ["web-programming::http-server"]
+rust-version = "1.85"
+
+[dependencies]
+getrandom = "0.4"
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.release.package."*"]
+opt-level = 3

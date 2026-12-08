@@ -1,0 +1,23 @@
+[
+  {
+    "date": "2026-12-08",
+    "mode": "build",
+    "shape": "Manifesto",
+    "theme": "Newsprint",
+    "deal": "1/3",
+    "draw": "2645ec",
+    "genre": "editorial",
+    "axes": "light/slab-serif/warm",
+    "hero": "Ledge",
+    "nav": "masthead",
+    "footer": "letter close",
+    "imagery": "none",
+    "photos": [],
+    "entry": "front page, article, archive, tags, search, about, desk",
+    "fingerprint": "manifesto/ledge/masthead/letter-close/type-led/restrained",
+    "sections": "lead, statement, rows, tag index, letters, about split, footer",
+    "signature": "the margin as the comments column",
+    "waived": ["49b"],
+    "prompt": "inkrun: a newspaper blog in Rust, fast on Termux, with a writing desk and comments"
+  }
+]

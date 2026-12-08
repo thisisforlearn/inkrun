@@ -1,0 +1,90 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, kind: musl }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, kind: musl }
+          - { target: aarch64-linux-android, os: ubuntu-latest, kind: android }
+          - { target: armv7-linux-androideabi, os: ubuntu-latest, kind: android }
+          - { target: x86_64-linux-android, os: ubuntu-latest, kind: android }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, kind: native }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: cross for musl
+        if: matrix.kind == 'musl'
+        run: cargo install cross --locked
+      - name: Android NDK
+        if: matrix.kind == 'android'
+        uses: android-actions/setup-android@v3
+      - name: cargo-ndk
+        if: matrix.kind == 'android'
+        run: |
+          yes | sdkmanager "ndk;26.1.10909125" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
+          cargo install cargo-ndk --locked
+      - name: build
+        shell: bash
+        run: |
+          case "${{ matrix.kind }}" in
+            musl) cross build --release --locked --target ${{ matrix.target }} ;;
+            android)
+              case "${{ matrix.target }}" in
+                aarch64-linux-android) ABI=arm64-v8a ;;
+                armv7-linux-androideabi) ABI=armeabi-v7a ;;
+                x86_64-linux-android) ABI=x86_64 ;;
+              esac
+              cargo ndk -t "$ABI" build --release --locked --target ${{ matrix.target }}
+              ;;
+            *) cargo build --release --locked --target ${{ matrix.target }} ;;
+          esac
+      - name: package
+        shell: bash
+        run: |
+          mkdir -p dist
+          BIN=inkrun
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then BIN=inkrun.exe; fi
+          ASSET="inkrun-${{ matrix.target }}.tar.gz"
+          tar -czf "dist/$ASSET" -C "target/${{ matrix.target }}/release" "$BIN"
+          if command -v sha256sum > /dev/null; then
+            (cd dist && sha256sum "$ASSET" > "$ASSET.sha256")
+          else
+            (cd dist && shasum -a 256 "$ASSET" > "$ASSET.sha256")
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkrun-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
