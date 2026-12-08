@@ -319,7 +319,7 @@ where
         .unwrap_or(2)
         .saturating_mul(2)
         .clamp(4, 16);
-    let (tx, rx) = mpsc::sync_channel::<TcpStream>(512);
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(128);
     let rx = Arc::new(Mutex::new(rx));
 
     for _ in 0..workers {

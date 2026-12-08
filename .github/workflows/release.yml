@@ -44,7 +44,10 @@ jobs:
           cargo install cargo-ndk --locked
       - name: build
         shell: bash
+        env:
+          WINDOWS_CRT_STATIC: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
         run: |
+          if [ -n "$WINDOWS_CRT_STATIC" ]; then export RUSTFLAGS="$WINDOWS_CRT_STATIC"; fi
           case "${{ matrix.kind }}" in
             musl) cross build --release --locked --target ${{ matrix.target }} ;;
             android)
@@ -53,7 +56,7 @@ jobs:
                 armv7-linux-androideabi) ABI=armeabi-v7a ;;
                 x86_64-linux-android) ABI=x86_64 ;;
               esac
-              cargo ndk -t "$ABI" build --release --locked --target ${{ matrix.target }}
+              cargo ndk -t "$ABI" build --release --locked
               ;;
             *) cargo build --release --locked --target ${{ matrix.target }} ;;
           esac

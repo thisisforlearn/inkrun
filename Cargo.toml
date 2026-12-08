@@ -10,6 +10,7 @@ readme = "README.md"
 keywords = ["blog", "web", "termux", "sqlite"]
 categories = ["web-programming::http-server"]
 rust-version = "1.85"
+include = ["src/**", "static/**", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [dependencies]
 getrandom = "0.4"
@@ -21,6 +22,3 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
-
-[profile.release.package."*"]
-opt-level = 3

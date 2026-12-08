@@ -323,7 +323,7 @@ pub fn front_page(
         r#"<section class="front-block front-block--rule">
   <div class="container about-split">
     <div class="about-split__text">
-      <h2>The paper</h2>
+      <h2>The editor</h2>
       <p class="lead">{tagline}</p>
       <p>inkrun is a personal newspaper: long thoughts, short notes, and the occasional correction. It is set and served from one small Rust binary.</p>
       <p><a class="link" href="/about">About the editor and the colophon</a></p>

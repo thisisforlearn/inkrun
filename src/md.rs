@@ -25,10 +25,22 @@ pub fn render_article(src: &str, title: &str) -> String {
             }
         }
     }
-    render_levels(&lines.join("\n"), 1)
+    // The page owns h1. The shallowest head the author wrote becomes h2.
+    let mut min_level = 7usize;
+    for line in &lines {
+        if let Some((level, _)) = heading(line.trim()) {
+            min_level = min_level.min(level);
+        }
+    }
+    let offset = if min_level == 7 {
+        1
+    } else {
+        2 - min_level as isize
+    };
+    render_levels(&lines.join("\n"), offset)
 }
 
-fn render_levels(src: &str, offset: usize) -> String {
+fn render_levels(src: &str, offset: isize) -> String {
     let src = src.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = src.split('\n').collect();
     let mut out = String::with_capacity(src.len() + src.len() / 3);
@@ -71,7 +83,7 @@ fn render_levels(src: &str, offset: usize) -> String {
 
         // heading
         if let Some((level, rest)) = heading(trimmed) {
-            let level = (level + offset).min(6);
+            let level = (level as isize + offset).clamp(1, 6) as usize;
             out.push_str(&format!("<h{level}>{}</h{level}>\n", inline(rest, 0)));
             i += 1;
             continue;

@@ -46,6 +46,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty());
 
+    let trust_proxy = std::env::var("INKRUN_TRUST_PROXY")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
     std::fs::create_dir_all(&data_dir)?;
     let db = Db::open(&data_dir.join("inkrun.db"))?;
     let config = Config {
@@ -55,6 +59,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         secure_cookies,
         admin_password,
         base_url,
+        trust_proxy,
     };
     let app = App::new(db, config);
     app.bootstrap_admin();
@@ -82,7 +87,8 @@ fn print_help() {
          \x20 INKRUN_TAGLINE         the line under the nameplate\n\
          \x20 INKRUN_ADMIN_PASSWORD  the first desk password (generated if unset)\n\
          \x20 INKRUN_SECURE_COOKIES  set to 1 when served over HTTPS\n\
-         \x20 INKRUN_BASE_URL       the public address, for correct feed links\n\n\
+         \x20 INKRUN_BASE_URL       the public address, for correct feed links\n\
+         \x20 INKRUN_TRUST_PROXY    set to 1 behind a reverse proxy or tunnel\n\n\
          The desk lives at /admin; the paper at /. Data stays in one SQLite file.",
         env!("CARGO_PKG_VERSION")
     );

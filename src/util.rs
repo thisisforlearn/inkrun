@@ -68,6 +68,48 @@ pub fn url_decode(s: &str, plus_is_space: bool) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A display name as the paper prints it: printable, single-spaced, short.
+pub fn clean_name(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut space = false;
+    for c in s.chars() {
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}' | '\u{2060}'
+            )
+        {
+            continue;
+        }
+        if c.is_whitespace() {
+            if !out.is_empty() && !space {
+                out.push(' ');
+                space = true;
+            }
+        } else {
+            out.push(c);
+            space = false;
+        }
+    }
+    out.trim()
+        .chars()
+        .take(60)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// The editor's name, however it is dressed up: punctuation, case and ASCII
+/// lookalikes do not make a second Vaibhav.
+pub fn reserved_name(s: &str) -> bool {
+    let skeleton: String = s
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    skeleton.contains("vaibhav")
+}
+
 pub fn slugify(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut dash = false;
@@ -296,6 +338,16 @@ mod tests {
         assert_eq!(format_date(1_709_164_800), "29 February 2024");
         // before epoch
         assert_eq!(format_date(-1), "31 December 1969");
+    }
+
+    #[test]
+    fn names_are_cleaned_and_reserved() {
+        assert_eq!(clean_name("  A   b  "), "A b");
+        assert_eq!(clean_name("Vaibhav\u{200b}"), "Vaibhav");
+        assert_eq!(clean_name("Nul\u{0}Author"), "NulAuthor");
+        assert!(reserved_name("Vaibhav."));
+        assert!(reserved_name("vAiBhAv"));
+        assert!(!reserved_name("Mira"));
     }
 
     #[test]

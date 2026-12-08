@@ -45,6 +45,10 @@ curl -fsSL https://raw.githubusercontent.com/thisisforlearn/inkrun/main/install.
 curl -fsSL https://raw.githubusercontent.com/thisisforlearn/inkrun/main/install.sh | INKRUN_INSTALL=source sh
 ```
 
+Prebuilt assets exist for Linux x86_64 and aarch64 (static musl), Android/Termux aarch64, armv7 and x86_64, and Windows x86_64. Anything else (macOS, 32-bit x86 Linux, other chips) needs Rust and builds from source.
+
+On Windows, either `cargo install --path .` or download `inkrun-x86_64-pc-windows-msvc.tar.gz` from the releases and unpack it with `tar -xzf` (it holds `inkrun.exe`).
+
 The source build uses:
 
 ```toml
@@ -86,7 +90,7 @@ inkrun
 
 Open <http://127.0.0.1:8080>. On the first run the paper prints the desk password in the terminal (or uses `INKRUN_ADMIN_PASSWORD` if you set it). The desk is at `/admin`; change the password at `/account`.
 
-The database and uploads live in `./data` unless you set `INKRUN_DATA_DIR`. Everything is in one SQLite file (`data/inkrun.db`) plus `data/media/`.
+The database and uploads live in `./data` unless you set `INKRUN_DATA_DIR`. Everything is in one SQLite file (`data/inkrun.db`) plus `data/media/`. Start inkrun from a writable directory (or set `INKRUN_DATA_DIR` to one) when the binary itself lives in `/usr/local/bin`.
 
 ### Configuration
 
@@ -99,6 +103,7 @@ The database and uploads live in `./data` unless you set `INKRUN_DATA_DIR`. Ever
 | `INKRUN_ADMIN_PASSWORD` | generated | The first desk password, used only when there is no account yet. |
 | `INKRUN_SECURE_COOKIES` | off | Set to `1` when the site is served over HTTPS. |
 | `INKRUN_BASE_URL` | from the request | The public address, for correct canonical and feed links behind a tunnel. |
+| `INKRUN_TRUST_PROXY` | off | Set to `1` only behind a reverse proxy or tunnel, so the client address comes from its headers. |
 
 ### On a phone
 
@@ -109,7 +114,7 @@ The database and uploads live in `./data` unless you set `INKRUN_DATA_DIR`. Ever
 
 ### Through a tunnel
 
-With Cloudflare Tunnel, point the tunnel at `http://127.0.0.1:8080` and keep the server bound to localhost. Set `INKRUN_SECURE_COOKIES=1` when the public URL is HTTPS. Tailscale Serve works the same way.
+With Cloudflare Tunnel, point the tunnel at `http://127.0.0.1:8080` and keep the server bound to localhost. Set `INKRUN_SECURE_COOKIES=1` and `INKRUN_TRUST_PROXY=1` when the public URL is HTTPS, and `INKRUN_BASE_URL=https://your.name` so the feed and canonical links do not depend on the Host header. Tailscale Serve works the same way.
 
 ## Writing
 
@@ -172,7 +177,11 @@ cargo test
 cargo build --release
 ```
 
-The tests cover the Markdown renderer against XSS, the crypto against the RFC vectors, the HTTP form and multipart parsers, the date arithmetic, and the database round trip.
+The tests cover the Markdown renderer against XSS, the crypto against the RFC vectors, the HTTP form and multipart parsers, the date arithmetic, and the database round trip. A live smoke test of every route (and the desk, when the password is set) runs against a started server:
+
+```sh
+INKRUN_ADMIN_PASSWORD=your-password sh scripts/smoke.sh
+```
 
 ## Author
 

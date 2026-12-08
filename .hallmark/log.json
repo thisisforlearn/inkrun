@@ -13,11 +13,16 @@
     "footer": "letter close",
     "imagery": "none",
     "photos": [],
-    "entry": "front page, article, archive, tags, search, about, desk",
+    "entry": "front page, article, archive, tags, search, about, account, desk",
     "fingerprint": "manifesto/ledge/masthead/letter-close/type-led/restrained",
-    "sections": "lead, statement, rows, tag index, letters, about split, footer",
+    "sections": "lead, statement, rows, tag index, letters, editor split, footer",
     "signature": "the margin as the comments column",
     "waived": ["49b"],
+    "dismissed": ["77"],
+    "notes": ["58 reported as note: the words are the author's own"],
+    "hero_review": "folded into the presentation audit; hero kept: Ledge field, left-aligned head, margin notes",
+    "finish_review": "subagent · 3 findings · 3 resolved (heading skip, balanced display heads, generic section head)",
+    "sweep": "Floor 0 FAIL · Reflex 2 WAIVED (49b) · 58 NOTE · 77 dismissed",
     "prompt": "inkrun: a newspaper blog in Rust, fast on Termux, with a writing desk and comments"
   }
 ]

@@ -12,7 +12,10 @@ use crate::auth::{
 use crate::db::{Db, Post, PostFields, Session};
 use crate::http::{FormData, Request, Response, cookie_header};
 use crate::md;
-use crate::util::{format_rfc2822, html_escape as esc, now, plain_excerpt, slugify, url_encode};
+use crate::util::{
+    clean_name, format_rfc2822, html_escape as esc, now, plain_excerpt, reserved_name, slugify,
+    url_encode,
+};
 use crate::views::{self, Page};
 
 pub struct Config {
@@ -22,6 +25,7 @@ pub struct Config {
     pub secure_cookies: bool,
     pub admin_password: Option<String>,
     pub base_url: Option<String>,
+    pub trust_proxy: bool,
 }
 
 pub struct App {
@@ -205,6 +209,9 @@ impl App {
     }
 
     fn add_comment(&self, req: &Request, page: &Page<'_>, slug: &str) -> Response {
+        if !same_origin(req) {
+            return Response::text(403, "Cross-site form submissions are not accepted.");
+        }
         let Some(post) = self.db.published_post_by_slug(slug).ok().flatten() else {
             return self.not_found(req, page);
         };
@@ -221,11 +228,7 @@ impl App {
             .and_then(|sid| self.db.session(&sid).ok().flatten());
         let author = match &session {
             Some(s) => s.user.name.clone(),
-            None => form
-                .fields
-                .get("author")
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default(),
+            None => clean_name(form.fields.get("author").map(|s| s.as_str()).unwrap_or("")),
         };
         let body = form
             .fields
@@ -240,12 +243,11 @@ impl App {
             return Response::redirect(&format!("/post/{}?note=bad#notes", url_encode(&post.slug)));
         }
         if session.is_none()
-            && (author.eq_ignore_ascii_case("Vaibhav")
-                || matches!(self.db.user_by_name(&author), Ok(Some(_))))
+            && (reserved_name(&author) || matches!(self.db.user_by_name(&author), Ok(Some(_))))
         {
             return Response::redirect(&format!("/post/{}?note=bad#notes", url_encode(&post.slug)));
         }
-        let ip = client_ip(req);
+        let ip = client_ip(req, self.config.trust_proxy);
         if !self
             .limiter
             .allow(&format!("comment:{ip}"), 3, Duration::from_secs(120))
@@ -335,15 +337,18 @@ impl App {
     }
 
     fn login(&self, req: &Request, page: &Page<'_>) -> Response {
+        if !same_origin(req) {
+            return Response::text(403, "Cross-site form submissions are not accepted.");
+        }
         let form = req.form();
-        let name = form.fields.get("name").map(|s| s.trim()).unwrap_or("");
+        let name = clean_name(form.fields.get("name").map(|s| s.as_str()).unwrap_or(""));
         let password = form
             .fields
             .get("password")
             .map(|s| s.as_str())
             .unwrap_or("");
         let next = safe_next(form.fields.get("next").map(|s| s.as_str()).unwrap_or("/"));
-        let ip = client_ip(req);
+        let ip = client_ip(req, self.config.trust_proxy);
         if !self
             .limiter
             .allow(&format!("login:{ip}"), 8, Duration::from_secs(60))
@@ -363,7 +368,7 @@ impl App {
                 false,
             ));
         }
-        match self.db.user_by_name(name).ok().flatten() {
+        match self.db.user_by_name(&name).ok().flatten() {
             Some(u) if verify_password(password, &u.password_hash) => {
                 let cookie = self.start_session(req, u.id);
                 self.with_session_cookie(Response::redirect(next), cookie)
@@ -389,18 +394,17 @@ impl App {
     }
 
     fn register(&self, req: &Request, page: &Page<'_>) -> Response {
+        if !same_origin(req) {
+            return Response::text(403, "Cross-site form submissions are not accepted.");
+        }
         let form = req.form();
-        let name = form
-            .fields
-            .get("name")
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
+        let name = clean_name(form.fields.get("name").map(|s| s.as_str()).unwrap_or(""));
         let password = form
             .fields
             .get("password")
             .map(|s| s.as_str())
             .unwrap_or("");
-        let ip = client_ip(req);
+        let ip = client_ip(req, self.config.trust_proxy);
         if !self
             .limiter
             .allow(&format!("register:{ip}"), 5, Duration::from_secs(300))
@@ -411,10 +415,7 @@ impl App {
                 &name,
             ));
         }
-        let valid_name = !name.is_empty()
-            && name.chars().count() <= 60
-            && name.chars().all(|c| !c.is_control())
-            && !name.eq_ignore_ascii_case("Vaibhav");
+        let valid_name = !name.is_empty() && name.chars().count() <= 60 && !reserved_name(&name);
         if !valid_name {
             return html_response(views::reader_register_page(
                 page,
@@ -586,13 +587,16 @@ impl App {
     }
 
     fn admin_login(&self, req: &Request, page: &Page<'_>) -> Response {
+        if !same_origin(req) {
+            return Response::text(403, "Cross-site form submissions are not accepted.");
+        }
         let form = req.form();
         let password = form
             .fields
             .get("password")
             .map(|s| s.as_str())
             .unwrap_or("");
-        let ip = client_ip(req);
+        let ip = client_ip(req, self.config.trust_proxy);
         if !self
             .limiter
             .allow(&format!("admin-login:{ip}"), 6, Duration::from_secs(60))
@@ -1010,7 +1014,7 @@ impl App {
             items
         );
         Response::from_bytes(200, "application/rss+xml; charset=utf-8", xml.into_bytes())
-            .cache("public, max-age=300")
+            .cache("public, max-age=60")
     }
 }
 
@@ -1039,8 +1043,8 @@ fn csrf_ok(page: &Page<'_>, form: &FormData) -> bool {
     !expected.is_empty() && constant_time_eq(expected.as_bytes(), given.as_bytes())
 }
 
-fn client_ip(req: &Request) -> String {
-    if req.peer.ip().is_loopback() {
+fn client_ip(req: &Request, trust_proxy: bool) -> String {
+    if trust_proxy && req.peer.ip().is_loopback() {
         // Behind a local tunnel: Cloudflare's own header first, then the
         // rightmost hop a proxy appended. The leftmost value is the client's
         // own claim and would let anyone rotate a rate limit.
@@ -1060,6 +1064,20 @@ fn client_ip(req: &Request) -> String {
         }
     }
     req.peer.ip().to_string()
+}
+
+/// Reject a form post that a browser says came from another site.
+fn same_origin(req: &Request) -> bool {
+    if let Some(site) = req.header("sec-fetch-site") {
+        if site.eq_ignore_ascii_case("cross-site") {
+            return false;
+        }
+    }
+    if let Some(origin) = req.header("origin") {
+        let host = req.host();
+        return origin.ends_with(&host);
+    }
+    true
 }
 
 /// A redirect target that stays on this site.
@@ -1157,6 +1175,7 @@ const FONT_ZILLA_700: &[u8] = include_bytes!("../static/fonts/zilla-slab-700.wof
 const FONT_SPECTRAL_400: &[u8] = include_bytes!("../static/fonts/spectral-400.woff2");
 const FONT_SPECTRAL_500: &[u8] = include_bytes!("../static/fonts/spectral-500.woff2");
 const FONT_SPECTRAL_400I: &[u8] = include_bytes!("../static/fonts/spectral-400-italic.woff2");
+const FONT_OFL: &str = include_str!("../static/fonts/OFL.txt");
 
 fn static_asset(name: &str) -> Option<(&'static str, &'static [u8])> {
     match name {
@@ -1167,6 +1186,7 @@ fn static_asset(name: &str) -> Option<(&'static str, &'static [u8])> {
         "fonts/spectral-400.woff2" => Some(("font/woff2", FONT_SPECTRAL_400)),
         "fonts/spectral-500.woff2" => Some(("font/woff2", FONT_SPECTRAL_500)),
         "fonts/spectral-400-italic.woff2" => Some(("font/woff2", FONT_SPECTRAL_400I)),
+        "fonts/OFL.txt" => Some(("text/plain; charset=utf-8", FONT_OFL.as_bytes())),
         _ => None,
     }
 }
